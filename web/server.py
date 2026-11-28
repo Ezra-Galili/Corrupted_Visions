@@ -32,6 +32,15 @@ def build_chain(items):
         chain.append(spec["class"](**values))
     return chain
 
+def parse_mask(data):
+    if not data:
+        return None, False
+    shapes = []
+    for poly in data.get("shapes", [])[:20]:
+        pts = [(clamp(float(x), 0.0, 1.0), clamp(float(y), 0.0, 1.0)) for x, y in poly[:500]]
+        if len(pts) >= 3:
+            shapes.append(pts)
+    return (shapes or None), bool(data.get("inclusive", False))
 
 def to_png(image):
     buf = io.BytesIO()
@@ -87,13 +96,18 @@ def render_route():
 
     try:
         chain = build_chain(data.get("chain", []))
+        shapes, inclusive = parse_mask(data.get("mask"))
     except (ValueError, TypeError, AttributeError) as e:
         return str(e), 400
 
-    image, ok, message = preview(img, chain, MODES[mode_name])
+    image, ok, message = preview(img, chain, MODES[mode_name], shapes, inclusive)
+
     if not ok:
         return message, 500
     return to_png(image)
+
+
+    
 
 
 if __name__ == "__main__":

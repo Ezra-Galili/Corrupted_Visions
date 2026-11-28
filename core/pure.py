@@ -23,3 +23,9 @@ def leave(state, signal):
     out = ((signal + 1.0) * 127.5).astype(np.uint8).reshape(h, w, c)
     
     return Image.fromarray(out), True, ""
+
+def mask_samples(state, mask):
+
+    h, w, c = state
+
+    return np.repeat(mask.reshape(-1), c)

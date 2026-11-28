@@ -1,58 +1,471 @@
-<!DOCTYPE html>
-<htlm>
+<!doctype html>
+<html>
 <head>
-
-    <meta charset = "utf-8"
-    <meta name = "viewport" content = "width=device-width, initial-scale=1">
-    <title> Corrupted Visions </title>
-
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Corrupted Visions</title>
+  <style>
+    body { margin: 0; display: flex; height: 100vh; font-family: sans-serif; background: #1b1b1d; color: #eee; }
+    #box { width: 170px; padding: 12px; background: #26262a; border-right: 1px solid #444; overflow: auto; }
+    .palette-item { padding: 10px; margin-bottom: 8px; background: #3a3a40; border-radius: 6px;
+                    cursor: grab; touch-action: none; user-select: none; }
+    #right { flex: 1; min-width: 0; overflow: auto; }
+    #board { position: relative; height: 360px; margin: 12px; background: #111;
+             border: 2px solid #444; border-radius: 8px; overflow: hidden; }
+    #cables { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; }
+    .cable { stroke: #e8b800; stroke-width: 5; fill: none; stroke-linecap: round;
+             pointer-events: stroke; cursor: pointer; }
+    .cable:hover { stroke: #ff5a5a; }
+    .cable.temp { pointer-events: none; stroke-dasharray: 8 6; opacity: .8; }
+    .pedal, .endpoint { position: absolute; z-index: 1; border-radius: 8px; }
+    .pedal { width: 190px; background: #3b5b7a; border: 2px solid #1f3347; }
+    .pedal.bypassed { opacity: .45; }
+    .bar { padding: 6px 10px; background: #1f3347; cursor: grab; touch-action: none;
+           user-select: none; font-weight: bold; font-size: 13px; }
+    .row { padding: 4px 10px; font-size: 12px; }
+    .row input { width: 100%; }
+    .pedal button { margin: 6px 10px 8px; }
+    .endpoint { padding: 8px 14px; background: #555; font-size: 12px; user-select: none; }
+    #ep-in { left: 14px; top: 160px; }
+    #ep-out { right: 14px; top: 160px; }
+    .jack { position: absolute; top: 12px; width: 16px; height: 16px; border-radius: 50%;
+            background: #ddd; border: 3px solid #222; cursor: crosshair; touch-action: none; }
+    .jack.in { left: -11px; }
+    .jack.out { right: -11px; }
+    #info { margin: 0 12px; font-size: 13px; color: #aaa; min-height: 18px; }
+    #tools { margin: 8px 12px; font-size: 13px; }
+    #tools button { margin-right: 8px; }
+    #stage { position: relative; display: inline-block; margin: 12px; }
+    #stage img { display: block; max-width: 100%; }
+    #lasso { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; touch-action: none; }
+    .ghost { position: fixed; padding: 8px 12px; background: #3b5b7a; border-radius: 6px;
+             transform: translate(-50%, -50%); pointer-events: none; z-index: 99; }
+  </style>
 </head>
 <body>
+  <div id="box">
+    <h3>Pedal box</h3>
+    <div id="palette"></div>
+    <label>Mode
+      <select id="mode">
+        <option value="pure">pure</option>
+        <option value="corrupted">corrupted</option>
+      </select>
+    </label>
+  </div>
 
-    <img id="preview" src="/preview" alt="glitch preview">
-    <label> Delay <input id = "delay" type = "range" min = "0" max = "20000" value = "300"> </label>
-    <span id = "delayValue"> 300 </span>
+  <div id="right">
+    <div id="board">
+      <svg id="cables"></svg>
+    </div>
+    <div id="info"><span id="path"></span> <span id="status"></span></div>
+    <div id="tools">
+      <button id="lassoBtn">Lasso: off</button>
+      <button id="clearMask">Clear selection</button>
+      <label><input type="checkbox" id="inclusive"> inclusive (let trails escape)</label>
+    </div>
+    <div id="stage">
+      <img id="preview" alt="glitch preview">
+      <canvas id="lasso"></canvas>
+    </div>
+  </div>
 
-    <script>
+  <script>
+    const board = document.getElementById("board");
+    const svg = document.getElementById("cables");
+    const palette = document.getElementById("palette");
+    const preview = document.getElementById("preview");
+    const pathEl = document.getElementById("path");
+    const statusEl = document.getElementById("status");
+    const modeSelect = document.getElementById("mode");
+    const lasso = document.getElementById("lasso");
+    const lctx = lasso.getContext("2d");
+    const lassoBtn = document.getElementById("lassoBtn");
+    const inclusiveBox = document.getElementById("inclusive");
 
-        const slider = document.getElementById("delay");
-        const label = document.getElementById("delayValue");
-        const preview = document.getElementById("preview");
+    let registry = {};
+    let pedals = [];
+    let cables = [];
+    let pedalEls = {};
+    let tempCable = null;
+    let nextUid = 1;
+    let shapes = [];
+    let current = null;
+    let lassoOn = false;
 
-        let busy = false;
-        let latest = slider.value;
-        let lastSent = null;
+    // ---------- geometry ----------
+    function toBoard(ev) {
+      const r = board.getBoundingClientRect();
+      return { x: ev.clientX - r.left - board.clientLeft, y: ev.clientY - r.top - board.clientTop };
+    }
 
-        function send() {
+    function jackCenter(nodeId, kind) {
+      const el = board.querySelector('.jack[data-node="' + nodeId + '"][data-kind="' + kind + '"]');
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const b = board.getBoundingClientRect();
+      return {
+        x: r.left + r.width / 2 - b.left - board.clientLeft,
+        y: r.top + r.height / 2 - b.top - board.clientTop
+      };
+    }
 
-            if (busy || latest == lastSent) return;
-            busy = true;
-            lastSent = latest;
-            const loader = new Image();
-            
-            loader.onload = loader.onerror = () => {
+    function cablePath(a, b) {
+      const sag = 50 + Math.abs(b.x - a.x) * 0.1;
+      return "M " + a.x + " " + a.y +
+             " C " + (a.x + 60) + " " + (a.y + sag) + ", " +
+             (b.x - 60) + " " + (b.y + sag) + ", " + b.x + " " + b.y;
+    }
 
-                if (loader.naturalWidth) preview.src = loader.src;
-                busy = false;
-                send();
+    // ---------- cables ----------
+    function drawCables() {
+      svg.innerHTML = "";
+      for (const c of cables) {
+        const a = jackCenter(c.from, "out");
+        const b = jackCenter(c.to, "in");
+        if (!a || !b) continue;
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", cablePath(a, b));
+        path.setAttribute("class", "cable");
+        path.addEventListener("click", () => {
+          cables = cables.filter(x => x !== c);
+          drawCables();
+          requestRender();
+        });
+        svg.appendChild(path);
+      }
+      if (tempCable) {
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", cablePath(tempCable.a, tempCable.b));
+        path.setAttribute("class", "cable temp");
+        svg.appendChild(path);
+      }
+    }
 
-            };
+    function connect(from, to) {
+      cables = cables.filter(c => c.from !== from && c.to !== to);
+      cables.push({ from: from, to: to });
+      drawCables();
+      requestRender();
+    }
 
-            loader.src = "/preview?delay=" + lastSent;
+    function startCable(e, nodeId, kind) {
+      e.preventDefault();
+      e.stopPropagation();
+      const move = ev => {
+        const p = toBoard(ev);
+        const a = jackCenter(nodeId, kind);
+        tempCable = kind === "out" ? { a: a, b: p } : { a: p, b: a };
+        drawCables();
+      };
+      const up = ev => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        tempCable = null;
+        const target = document.elementFromPoint(ev.clientX, ev.clientY);
+        const jack = target && target.closest(".jack");
+        if (jack && jack.dataset.kind !== kind && jack.dataset.node !== nodeId) {
+          const from = kind === "out" ? nodeId : jack.dataset.node;
+          const to = kind === "out" ? jack.dataset.node : nodeId;
+          connect(from, to);
+        } else {
+          drawCables();
+        }
+      };
+      move(e);
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+    }
 
+    function makeJack(nodeId, kind) {
+      const j = document.createElement("div");
+      j.className = "jack " + kind;
+      j.dataset.node = nodeId;
+      j.dataset.kind = kind;
+      j.addEventListener("pointerdown", e => startCable(e, nodeId, kind));
+      return j;
+    }
+
+    // ---------- turning cables into a chain ----------
+    function computeChain() {
+      const chain = [];
+      const seen = new Set();
+      let current = "in";
+      while (true) {
+        const cable = cables.find(c => c.from === current);
+        if (!cable) return { chain: chain, complete: false, error: "" };
+        if (cable.to === "out") return { chain: chain, complete: true, error: "" };
+        if (seen.has(cable.to)) return { chain: chain, complete: false, error: "Cables form a loop." };
+        seen.add(cable.to);
+        const p = pedals.find(x => x.uid === cable.to);
+        chain.push({ uid: p.uid, effect: p.effect, params: p.params });
+        current = cable.to;
+      }
+    }
+
+    // ---------- pedals ----------
+    function addPedal(name, x, y) {
+      const params = {};
+      for (const [pname, rules] of Object.entries(registry[name].params)) {
+        params[pname] = rules.default;
+      }
+      pedals.push({ uid: "p" + nextUid++, effect: name, params: params,
+                    x: Math.max(12, x), y: Math.max(0, y) });
+      drawBoard();
+      requestRender();
+    }
+
+    function removePedal(uid) {
+      pedals = pedals.filter(p => p.uid !== uid);
+      cables = cables.filter(c => c.from !== uid && c.to !== uid);
+      drawBoard();
+      requestRender();
+    }
+
+    function startPedalDrag(e, pedal, el) {
+      e.preventDefault();
+      const startX = e.clientX, startY = e.clientY;
+      const ox = pedal.x, oy = pedal.y;
+      const move = ev => {
+        pedal.x = Math.max(12, ox + ev.clientX - startX);
+        pedal.y = Math.max(0, oy + ev.clientY - startY);
+        el.style.left = pedal.x + "px";
+        el.style.top = pedal.y + "px";
+        drawCables();
+      };
+      const up = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+    }
+
+    function drawBoard() {
+      board.querySelectorAll(".pedal").forEach(el => el.remove());
+      pedalEls = {};
+      for (const pedal of pedals) {
+        const el = document.createElement("div");
+        el.className = "pedal";
+        el.style.left = pedal.x + "px";
+        el.style.top = pedal.y + "px";
+
+        const bar = document.createElement("div");
+        bar.className = "bar";
+        bar.textContent = pedal.effect;
+        bar.addEventListener("pointerdown", e => startPedalDrag(e, pedal, el));
+        el.appendChild(bar);
+
+        for (const [pname, rules] of Object.entries(registry[pedal.effect].params)) {
+          const row = document.createElement("div");
+          row.className = "row";
+          const value = document.createElement("span");
+          value.textContent = pedal.params[pname];
+          row.append(pname + ": ", value);
+
+          const slider = document.createElement("input");
+          slider.type = "range";
+          slider.min = rules.min;
+          slider.max = rules.max;
+          slider.step = rules.type === "int" ? 1 : 0.01;
+          slider.value = pedal.params[pname];
+          slider.addEventListener("input", () => {
+            pedal.params[pname] = Number(slider.value);
+            value.textContent = slider.value;
+            requestRender();
+          });
+          row.appendChild(slider);
+          el.appendChild(row);
         }
 
-        slider.addEventListener("input", () => {
-            
-            latest = slider.value;
-            label.textContent = latest;
-            send();
+        const remove = document.createElement("button");
+        remove.textContent = "remove";
+        remove.onclick = () => removePedal(pedal.uid);
+        el.appendChild(remove);
 
+        el.appendChild(makeJack(pedal.uid, "in"));
+        el.appendChild(makeJack(pedal.uid, "out"));
+        board.appendChild(el);
+        pedalEls[pedal.uid] = el;
+      }
+      drawCables();
+    }
+
+    function makeEndpoint(id, label, kind) {
+      const el = document.createElement("div");
+      el.className = "endpoint";
+      el.id = "ep-" + id;
+      el.textContent = label;
+      el.appendChild(makeJack(id, kind));
+      board.appendChild(el);
+    }
+
+    // ---------- dragging from the pedal box ----------
+    function startPaletteDrag(e, name) {
+      e.preventDefault();
+      const ghost = document.createElement("div");
+      ghost.className = "ghost";
+      ghost.textContent = name;
+      document.body.appendChild(ghost);
+      const move = ev => {
+        ghost.style.left = ev.clientX + "px";
+        ghost.style.top = ev.clientY + "px";
+      };
+      const up = ev => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        ghost.remove();
+        const moved = Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) > 6;
+        const r = board.getBoundingClientRect();
+        const inside = ev.clientX >= r.left && ev.clientX <= r.right &&
+                       ev.clientY >= r.top && ev.clientY <= r.bottom;
+        if (moved && inside) {
+          const p = toBoard(ev);
+          addPedal(name, p.x - 95, p.y - 15);
+        } else if (!moved) {
+          const n = pedals.length % 5;
+          addPedal(name, 140 + 30 * n, 20 + 30 * n);
+        }
+      };
+      move(e);
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+    }
+
+    // ---------- lasso ----------
+    function drawLasso() {
+      lasso.width = lasso.clientWidth;
+      lasso.height = lasso.clientHeight;
+      lctx.clearRect(0, 0, lasso.width, lasso.height);
+      const all = current ? shapes.concat([current]) : shapes;
+      for (const poly of all) {
+        if (poly.length < 2) continue;
+        lctx.beginPath();
+        poly.forEach((p, i) => {
+          const x = p[0] * lasso.width, y = p[1] * lasso.height;
+          i === 0 ? lctx.moveTo(x, y) : lctx.lineTo(x, y);
         });
+        lctx.closePath();
+        lctx.fillStyle = "rgba(255,255,255,0.15)";
+        lctx.fill();
+        lctx.strokeStyle = "#e8b800";
+        lctx.setLineDash([6, 4]);
+        lctx.lineWidth = 2;
+        lctx.stroke();
+      }
+    }
 
+    function lassoPoint(ev) {
+      const r = lasso.getBoundingClientRect();
+      return [(ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height];
+    }
 
-    </script>
+    lasso.addEventListener("pointerdown", ev => {
+      if (!lassoOn) return;
+      lasso.setPointerCapture(ev.pointerId);
+      current = [lassoPoint(ev)];
+    });
+    lasso.addEventListener("pointermove", ev => {
+      if (!current) return;
+      const p = lassoPoint(ev);
+      const last = current[current.length - 1];
+      if (Math.hypot((p[0] - last[0]) * lasso.width, (p[1] - last[1]) * lasso.height) > 4) {
+        current.push(p);
+        drawLasso();
+      }
+    });
+    lasso.addEventListener("pointerup", () => {
+      if (!current) return;
+      if (current.length >= 3) shapes.push(current);
+      current = null;
+      drawLasso();
+      requestRender();
+    });
 
+    lassoBtn.onclick = () => {
+      lassoOn = !lassoOn;
+      lassoBtn.textContent = "Lasso: " + (lassoOn ? "on" : "off");
+      lasso.style.pointerEvents = lassoOn ? "auto" : "none";
+    };
+    document.getElementById("clearMask").onclick = () => {
+      shapes = [];
+      drawLasso();
+      requestRender();
+    };
+    inclusiveBox.addEventListener("change", requestRender);
+    preview.addEventListener("load", drawLasso);
+    window.addEventListener("resize", () => { drawLasso(); drawCables(); });
+
+    // ---------- rendering (latest value wins) ----------
+    let busy = false;
+    let dirty = false;
+
+    function showPath(path, applied) {
+      const active = new Set(applied.map(p => p.uid));
+      for (const p of pedals) {
+        if (pedalEls[p.uid]) pedalEls[p.uid].classList.toggle("bypassed", !active.has(p.uid));
+      }
+      if (path.error) {
+        pathEl.textContent = path.error;
+      } else if (!path.complete) {
+        pathEl.textContent = "IN isn't wired through to OUT yet, so this is the original image.";
+      } else {
+        pathEl.textContent = ["IN"].concat(applied.map(p => p.effect), ["OUT"]).join(" -> ");
+      }
+    }
+
+    async function requestRender() {
+      const path = computeChain();
+      const applied = path.complete ? path.chain : [];
+      showPath(path, applied);
+
+      if (busy) { dirty = true; return; }
+      busy = true;
+      dirty = false;
+      try {
+        const res = await fetch("/render", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: modeSelect.value,
+            chain: applied.map(p => ({ effect: p.effect, params: p.params })),
+            mask: shapes.length ? { shapes: shapes, inclusive: inclusiveBox.checked } : null
+          })
+        });
+        if (res.ok) {
+          const blob = await res.blob();
+          const old = preview.src;
+          preview.src = URL.createObjectURL(blob);
+          if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+          statusEl.textContent = "";
+        } else {
+          statusEl.textContent = await res.text();
+        }
+      } catch (e) {
+        statusEl.textContent = String(e);
+      }
+      busy = false;
+      if (dirty) requestRender();
+    }
+
+    modeSelect.addEventListener("change", requestRender);
+
+    async function start() {
+      const res = await fetch("/effects");
+      registry = await res.json();
+      for (const name of Object.keys(registry)) {
+        const item = document.createElement("div");
+        item.className = "palette-item";
+        item.textContent = name;
+        item.addEventListener("pointerdown", e => startPaletteDrag(e, name));
+        palette.appendChild(item);
+      }
+      makeEndpoint("in", "IMAGE IN", "out");
+      makeEndpoint("out", "OUTPUT", "in");
+      drawCables();
+      requestRender();
+    }
+    start();
+  </script>
 </body>
-
-</htlm>
+</html>
