@@ -3,7 +3,7 @@ from core import pure, corrupted
 from core.effects import Delay, Echo, Distortion
 from core.pipeline import glitch_image
 
-img = Image.open("test images/chrysler.jpeg")
+img = Image.open("test images/gjg.png")
 
 #chain = [Delay(300, 0.5, 1), Echo(500000, 0.75, 3, 1)]
 #chain = [Echo(500000, 0.75, 3, 1), Delay(300, 0.5, 1)]

@@ -8,14 +8,13 @@ from core.registry import EFFECTS
 
 app = Flask(__name__)
 
-img = Image.open("test images/chrysler2.jpeg")
+img = Image.open("test images/gjg.png")
 
 MODES = {"pure": pure, "corrupted": corrupted}
 
 
 def clamp(value, low, high):
     return max(low, min(value, high))
-
 
 def build_chain(items):
     chain = []

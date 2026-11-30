@@ -36,3 +36,12 @@ def leave(state, signal):
     except Exception as e:
         
         return None, False, str(e)
+
+def mask_samples(state, mask):
+    
+    h, w = mask.shape
+    row_bytes = w * 3
+    pad = (row_bytes + 3) // 4 * 4 - row_bytes
+    rows = np.repeat(mask[::-1], 3, axis=1)
+    rows = np.pad(rows, ((0, 0), (0, pad)))
+    return rows.reshape(-1)
