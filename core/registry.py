@@ -1,4 +1,4 @@
-from core.effects import Delay, Echo, Distortion
+from core.effects import Delay, Echo, Distortion, ByteReplace
 
 EFFECTS = {
     "delay": {
@@ -18,6 +18,17 @@ EFFECTS = {
             "mix": {"min": 0.0, "max": 1.0, "default": 1.0, "type": "float"},
         },
     },
+
+    "byte_replace": {
+        "class": ByteReplace,
+        "params": {
+            "seed": {"min": 0, "max": 9999, "default": 1, "type": "int"},
+            "pairs": {"min": 1, "max": 32, "default": 4, "type": "int"},
+            "chance": {"min": 0.0, "max": 1.0, "default": 1.0, "type": "float"},
+            "mix": {"min": 0.0, "max": 1.0, "default": 1.0, "type": "float"},
+        },
+    },
+
     "distortion": {
         "class": Distortion,
         "params": {

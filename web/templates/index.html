@@ -32,7 +32,8 @@
             background: #ddd; border: 3px solid #222; cursor: crosshair; touch-action: none; }
     .jack.in { left: -11px; }
     .jack.out { right: -11px; }
-    #info { margin: 0 12px; font-size: 13px; color: #aaa; min-height: 18px; }
+    #editing { margin: 0 12px; font-weight: bold; color: #e8b800; }
+    #info { margin: 4px 12px; font-size: 13px; color: #aaa; min-height: 18px; }
     #tools { margin: 8px 12px; font-size: 13px; }
     #tools button { margin-right: 8px; }
     #stage { position: relative; display: inline-block; margin: 12px; }
@@ -40,13 +41,24 @@
     #lasso { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; touch-action: none; }
     .ghost { position: fixed; padding: 8px 12px; background: #3b5b7a; border-radius: 6px;
              transform: translate(-50%, -50%); pointer-events: none; z-index: 99; }
+    #layersPanel { width: 220px; padding: 12px; background: #26262a; border-left: 1px solid #444; overflow: auto; }
+    .layer { padding: 6px; margin-bottom: 6px; background: #34343a; border-radius: 6px;
+             border: 2px solid transparent; cursor: pointer; }
+    .layer.active { border-color: #e8b800; }
+    .layer.hidden .name, .layer.hidden .thumb { opacity: .35; }
+    .layer .top { display: flex; align-items: center; gap: 6px; }
+    .layer .name { flex: 1; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .layer .ctrl { margin-top: 4px; }
+    .layer button { padding: 0 6px; font-size: 11px; }
+    .thumb { border: 1px solid #666; background: #000; }
   </style>
 </head>
 <body>
   <div id="box">
     <h3>Pedal box</h3>
     <div id="palette"></div>
-    <label>Mode
+    <hr>
+    <label>Layer mode
       <select id="mode">
         <option value="pure">pure</option>
         <option value="corrupted">corrupted</option>
@@ -55,6 +67,7 @@
   </div>
 
   <div id="right">
+    <div id="editing"></div>
     <div id="board">
       <svg id="cables"></svg>
     </div>
@@ -63,11 +76,21 @@
       <button id="lassoBtn">Lasso: off</button>
       <button id="clearMask">Clear selection</button>
       <label><input type="checkbox" id="inclusive"> inclusive (let trails escape)</label>
+      <button id="saveBtn">Save full size</button>
+      <button id="openBtn">Open photo...</button>
+      <input type="file" id="photoInput" accept="image/*" hidden>
     </div>
     <div id="stage">
       <img id="preview" alt="glitch preview">
       <canvas id="lasso"></canvas>
     </div>
+  </div>
+
+  <div id="layersPanel">
+    <h3>Mask layers</h3>
+    <button id="addLayer">+ new layer</button>
+    <p style="font-size:11px;color:#999">Top layer applies last. White thumbnail = whole image.</p>
+    <div id="layerList"></div>
   </div>
 
   <script>
@@ -82,16 +105,32 @@
     const lctx = lasso.getContext("2d");
     const lassoBtn = document.getElementById("lassoBtn");
     const inclusiveBox = document.getElementById("inclusive");
+    const layerList = document.getElementById("layerList");
+    const editingEl = document.getElementById("editing");
 
     let registry = {};
-    let pedals = [];
-    let cables = [];
+    let layers = [];
+    let active = 0;
     let pedalEls = {};
     let tempCable = null;
     let nextUid = 1;
-    let shapes = [];
-    let current = null;
+    let nextLayerNum = 1;
+    let drawing = null;
     let lassoOn = false;
+
+    function newLayer() {
+      return {
+        name: "Layer " + nextLayerNum++,
+        visible: true,
+        mode: "pure",
+        inclusive: false,
+        shapes: [],
+        pedals: [],
+        cables: []
+      };
+    }
+
+    function L() { return layers[active]; }
 
     // ---------- geometry ----------
     function toBoard(ev) {
@@ -120,7 +159,7 @@
     // ---------- cables ----------
     function drawCables() {
       svg.innerHTML = "";
-      for (const c of cables) {
+      for (const c of L().cables) {
         const a = jackCenter(c.from, "out");
         const b = jackCenter(c.to, "in");
         if (!a || !b) continue;
@@ -128,7 +167,7 @@
         path.setAttribute("d", cablePath(a, b));
         path.setAttribute("class", "cable");
         path.addEventListener("click", () => {
-          cables = cables.filter(x => x !== c);
+          L().cables = L().cables.filter(x => x !== c);
           drawCables();
           requestRender();
         });
@@ -143,8 +182,9 @@
     }
 
     function connect(from, to) {
-      cables = cables.filter(c => c.from !== from && c.to !== to);
-      cables.push({ from: from, to: to });
+      const layer = L();
+      layer.cables = layer.cables.filter(c => c.from !== from && c.to !== to);
+      layer.cables.push({ from: from, to: to });
       drawCables();
       requestRender();
     }
@@ -186,20 +226,21 @@
       return j;
     }
 
-    // ---------- turning cables into a chain ----------
-    function computeChain() {
+    // ---------- turning one layer's cables into a chain ----------
+    function computeChain(layer) {
       const chain = [];
       const seen = new Set();
-      let current = "in";
+      let node = "in";
       while (true) {
-        const cable = cables.find(c => c.from === current);
+        const cable = layer.cables.find(c => c.from === node);
         if (!cable) return { chain: chain, complete: false, error: "" };
         if (cable.to === "out") return { chain: chain, complete: true, error: "" };
         if (seen.has(cable.to)) return { chain: chain, complete: false, error: "Cables form a loop." };
         seen.add(cable.to);
-        const p = pedals.find(x => x.uid === cable.to);
+        const p = layer.pedals.find(x => x.uid === cable.to);
+        if (!p) return { chain: chain, complete: false, error: "" };
         chain.push({ uid: p.uid, effect: p.effect, params: p.params });
-        current = cable.to;
+        node = cable.to;
       }
     }
 
@@ -209,15 +250,16 @@
       for (const [pname, rules] of Object.entries(registry[name].params)) {
         params[pname] = rules.default;
       }
-      pedals.push({ uid: "p" + nextUid++, effect: name, params: params,
-                    x: Math.max(12, x), y: Math.max(0, y) });
+      L().pedals.push({ uid: "p" + nextUid++, effect: name, params: params,
+                        x: Math.max(12, x), y: Math.max(0, y) });
       drawBoard();
       requestRender();
     }
 
     function removePedal(uid) {
-      pedals = pedals.filter(p => p.uid !== uid);
-      cables = cables.filter(c => c.from !== uid && c.to !== uid);
+      const layer = L();
+      layer.pedals = layer.pedals.filter(p => p.uid !== uid);
+      layer.cables = layer.cables.filter(c => c.from !== uid && c.to !== uid);
       drawBoard();
       requestRender();
     }
@@ -244,7 +286,7 @@
     function drawBoard() {
       board.querySelectorAll(".pedal").forEach(el => el.remove());
       pedalEls = {};
-      for (const pedal of pedals) {
+      for (const pedal of L().pedals) {
         const el = document.createElement("div");
         el.className = "pedal";
         el.style.left = pedal.x + "px";
@@ -323,7 +365,7 @@
           const p = toBoard(ev);
           addPedal(name, p.x - 95, p.y - 15);
         } else if (!moved) {
-          const n = pedals.length % 5;
+          const n = L().pedals.length % 5;
           addPedal(name, 140 + 30 * n, 20 + 30 * n);
         }
       };
@@ -332,12 +374,12 @@
       window.addEventListener("pointerup", up);
     }
 
-    // ---------- lasso ----------
+    // ---------- lasso (edits the active layer's selection) ----------
     function drawLasso() {
       lasso.width = lasso.clientWidth;
       lasso.height = lasso.clientHeight;
       lctx.clearRect(0, 0, lasso.width, lasso.height);
-      const all = current ? shapes.concat([current]) : shapes;
+      const all = drawing ? L().shapes.concat([drawing]) : L().shapes;
       for (const poly of all) {
         if (poly.length < 2) continue;
         lctx.beginPath();
@@ -363,23 +405,28 @@
     lasso.addEventListener("pointerdown", ev => {
       if (!lassoOn) return;
       lasso.setPointerCapture(ev.pointerId);
-      current = [lassoPoint(ev)];
+      drawing = [lassoPoint(ev)];
     });
     lasso.addEventListener("pointermove", ev => {
-      if (!current) return;
+      if (!drawing) return;
       const p = lassoPoint(ev);
-      const last = current[current.length - 1];
+      const last = drawing[drawing.length - 1];
       if (Math.hypot((p[0] - last[0]) * lasso.width, (p[1] - last[1]) * lasso.height) > 4) {
-        current.push(p);
+        drawing.push(p);
         drawLasso();
       }
     });
     lasso.addEventListener("pointerup", () => {
-      if (!current) return;
-      if (current.length >= 3) shapes.push(current);
-      current = null;
+      if (!drawing) return;
+      if (drawing.length >= 3) L().shapes.push(drawing);
+      drawing = null;
       drawLasso();
+      drawLayerList();
       requestRender();
+    });
+    lasso.addEventListener("pointercancel", () => {
+      drawing = null;
+      drawLasso();
     });
 
     lassoBtn.onclick = () => {
@@ -388,37 +435,167 @@
       lasso.style.pointerEvents = lassoOn ? "auto" : "none";
     };
     document.getElementById("clearMask").onclick = () => {
-      shapes = [];
+      L().shapes = [];
       drawLasso();
+      drawLayerList();
       requestRender();
     };
-    inclusiveBox.addEventListener("change", requestRender);
-    preview.addEventListener("load", drawLasso);
+    inclusiveBox.addEventListener("change", () => {
+      L().inclusive = inclusiveBox.checked;
+      requestRender();
+    });
+    modeSelect.addEventListener("change", () => {
+      L().mode = modeSelect.value;
+      requestRender();
+    });
+    preview.addEventListener("load", () => { drawLasso(); drawLayerList(); });
     window.addEventListener("resize", () => { drawLasso(); drawCables(); });
+
+    // ---------- the layer bank ----------
+    function thumb(layer) {
+      const w = 48;
+      const aspect = preview.naturalWidth ? preview.naturalHeight / preview.naturalWidth : 0.75;
+      const h = Math.max(12, Math.round(w * aspect));
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      c.className = "thumb";
+      const t = c.getContext("2d");
+      const hasMask = layer.shapes.length > 0;
+      t.fillStyle = hasMask ? "#000" : "#fff";
+      t.fillRect(0, 0, w, h);
+      if (hasMask) {
+        t.fillStyle = "#fff";
+        for (const poly of layer.shapes) {
+          t.beginPath();
+          poly.forEach((p, i) => {
+            const x = p[0] * w, y = p[1] * h;
+            i === 0 ? t.moveTo(x, y) : t.lineTo(x, y);
+          });
+          t.closePath();
+          t.fill();
+        }
+      }
+      return c;
+    }
+
+    function button(label, fn) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.onclick = e => { e.stopPropagation(); fn(); };
+      return b;
+    }
+
+    function drawLayerList() {
+      layerList.innerHTML = "";
+      for (let i = layers.length - 1; i >= 0; i--) {
+        const layer = layers[i];
+        const row = document.createElement("div");
+        row.className = "layer" + (i === active ? " active" : "") + (layer.visible ? "" : " hidden");
+        row.onclick = () => selectLayer(i);
+
+        const top = document.createElement("div");
+        top.className = "top";
+        top.appendChild(button(layer.visible ? "show" : "hide", () => {
+          layer.visible = !layer.visible;
+          drawLayerList();
+          requestRender();
+        }));
+        top.appendChild(thumb(layer));
+        const name = document.createElement("div");
+        name.className = "name";
+        name.textContent = layer.name;
+        name.ondblclick = e => {
+          e.stopPropagation();
+          const n = prompt("Layer name", layer.name);
+          if (n) { layer.name = n.slice(0, 40); drawLayerList(); updateStatus(); }
+        };
+        top.appendChild(name);
+        row.appendChild(top);
+
+        const ctrl = document.createElement("div");
+        ctrl.className = "ctrl";
+        ctrl.appendChild(button("up", () => moveLayer(i, 1)));
+        ctrl.appendChild(button("down", () => moveLayer(i, -1)));
+        ctrl.appendChild(button("delete", () => deleteLayer(i)));
+        row.appendChild(ctrl);
+
+        layerList.appendChild(row);
+      }
+    }
+
+    function selectLayer(i) {
+      active = i;
+      modeSelect.value = L().mode;
+      inclusiveBox.checked = L().inclusive;
+      drawBoard();
+      drawLasso();
+      drawLayerList();
+      updateStatus();
+    }
+
+    function moveLayer(i, d) {
+      const j = i + d;
+      if (j < 0 || j >= layers.length) return;
+      [layers[i], layers[j]] = [layers[j], layers[i]];
+      if (active === i) active = j;
+      else if (active === j) active = i;
+      drawLayerList();
+      requestRender();
+    }
+
+    function deleteLayer(i) {
+      if (layers.length === 1) return;
+      layers.splice(i, 1);
+      if (active > i) active--;
+      if (active >= layers.length) active = layers.length - 1;
+      selectLayer(active);
+      requestRender();
+    }
+
+    document.getElementById("addLayer").onclick = () => {
+      if (layers.length >= 12) return;
+      layers.push(newLayer());
+      selectLayer(layers.length - 1);
+    };
 
     // ---------- rendering (latest value wins) ----------
     let busy = false;
     let dirty = false;
 
     function showPath(path, applied) {
-      const active = new Set(applied.map(p => p.uid));
-      for (const p of pedals) {
-        if (pedalEls[p.uid]) pedalEls[p.uid].classList.toggle("bypassed", !active.has(p.uid));
+      const active_ = new Set(applied.map(p => p.uid));
+      for (const p of L().pedals) {
+        if (pedalEls[p.uid]) pedalEls[p.uid].classList.toggle("bypassed", !active_.has(p.uid));
       }
       if (path.error) {
         pathEl.textContent = path.error;
       } else if (!path.complete) {
-        pathEl.textContent = "IN isn't wired through to OUT yet, so this is the original image.";
+        pathEl.textContent = "IN isn't wired through to OUT on this layer, so it does nothing yet.";
       } else {
         pathEl.textContent = ["IN"].concat(applied.map(p => p.effect), ["OUT"]).join(" -> ");
       }
     }
 
-    async function requestRender() {
-      const path = computeChain();
-      const applied = path.complete ? path.chain : [];
-      showPath(path, applied);
+    function updateStatus() {
+      editingEl.textContent = "Editing: " + L().name;
+      const path = computeChain(L());
+      showPath(path, path.complete ? path.chain : []);
+    }
 
+    function layerPayload(layer) {
+      const path = computeChain(layer);
+      return {
+        name: layer.name,
+        visible: layer.visible,
+        mode: layer.mode,
+        chain: path.complete ? path.chain.map(p => ({ effect: p.effect, params: p.params })) : [],
+        mask: layer.shapes.length ? { shapes: layer.shapes, inclusive: layer.inclusive } : null
+      };
+    }
+
+    async function requestRender() {
+      updateStatus();
       if (busy) { dirty = true; return; }
       busy = true;
       dirty = false;
@@ -426,11 +603,7 @@
         const res = await fetch("/render", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            mode: modeSelect.value,
-            chain: applied.map(p => ({ effect: p.effect, params: p.params })),
-            mask: shapes.length ? { shapes: shapes, inclusive: inclusiveBox.checked } : null
-          })
+          body: JSON.stringify({ layers: layers.map(layerPayload) })
         });
         if (res.ok) {
           const blob = await res.blob();
@@ -448,7 +621,54 @@
       if (dirty) requestRender();
     }
 
-    modeSelect.addEventListener("change", requestRender);
+    // ---------- full-size export ----------
+    document.getElementById("saveBtn").onclick = async () => {
+      statusEl.textContent = "rendering full size...";
+      try {
+        const res = await fetch("/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ layers: layers.map(layerPayload) })
+        });
+        if (!res.ok) {
+          statusEl.textContent = await res.text();
+          return;
+        }
+        const blob = await res.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "corrupted_visions.png";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        statusEl.textContent = "saved";
+      } catch (e) {
+        statusEl.textContent = String(e);
+      }
+    };
+
+const photoInput = document.getElementById("photoInput");
+document.getElementById("openBtn").onclick = () => photoInput.click();
+
+photoInput.addEventListener("change", async () => {
+  const file = photoInput.files[0];
+  if (!file) return;
+  statusEl.textContent = "uploading...";
+  const form = new FormData();
+  form.append("photo", file);
+  try {
+    const res = await fetch("/upload", { method: "POST", body: form });
+    if (res.ok) {
+      statusEl.textContent = "";
+      requestRender();
+    } else {
+      statusEl.textContent = await res.text();
+    }
+  } catch (e) {
+    statusEl.textContent = String(e);
+  }
+  photoInput.value = "";
+});
+
 
     async function start() {
       const res = await fetch("/effects");
@@ -462,7 +682,8 @@
       }
       makeEndpoint("in", "IMAGE IN", "out");
       makeEndpoint("out", "OUTPUT", "in");
-      drawCables();
+      layers.push(newLayer());
+      selectLayer(0);
       requestRender();
     }
     start();

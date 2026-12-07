@@ -53,6 +53,18 @@ class Echo(Effect):
     def scaled(self, factor):
         return Echo(scale_samples(self.delay_samples, factor), self.decay, self.num_echoes, self.mix)
 
+class ByteReplace(Effect):
+    def __init__(self, seed, pairs, chance, mix=1.0):
+        self.seed = seed
+        self.pairs = pairs
+        self.chance = chance
+        self.mix = mix
+
+    def process(self, signal):
+        dry = signal
+        wet = apply_byte_replace(signal, self.seed, self.pairs, self.chance)
+        return dry * (1 - self.mix) + wet * self.mix
+
 @njit
 def apply_delay(signal, delay_samples, feedback):
 
@@ -88,3 +100,24 @@ def apply_distortion(signal, gain, blend):
     hard = np.clip(driven, -1.0 , 1.0)
     soft = np.tanh(driven)
     return hard * (1 - blend) + soft * blend
+
+def apply_byte_replace(signal, seed, pairs, chance):
+    if pairs <= 0 or chance <= 0:
+        return signal.copy()
+
+    rules = np.random.default_rng(seed).integers(0, 256, size=(pairs, 2))
+    table = np.arange(256)
+    for find, replace in rules:
+        table[find] = replace
+
+    q = np.clip(np.rint((signal + 1.0) * 127.5), 0, 255).astype(np.int64)
+    new_q = table[q]
+    changed = new_q != q
+
+    if chance < 1.0:
+        picks = np.random.default_rng([seed, 1]).random(len(signal), dtype=np.float32)
+        changed &= picks < chance
+
+    out = signal.copy()
+    out[changed] = new_q[changed] / 127.5 - 1.0
+    return out
