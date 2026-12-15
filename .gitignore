@@ -205,5 +205,10 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
-out_ *.png
-test_output.jpg
+out_*.png
+out_*.mp4
+test_output.*
+test_videos/
+.vscode/
+.env
+wheels/
